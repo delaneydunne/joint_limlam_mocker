@@ -118,10 +118,12 @@ def observe_with_chord(mapinst, params, in_place=False):
     if in_place:
         mapinst.sky_map = mapinst.map
         mapinst.map = dirty_cube
+        mapinst.dirty_beam_norm = beam_norm
         return
     else:
         dirtymapinst = mapinst.copy()
         dirtymapinst.map = dirty_cube
         dirtymapinst.sky_map = mapinst.map
+        dirtymapinst.dirty_beam_norm = beam_norm
         return dirtymapinst
     

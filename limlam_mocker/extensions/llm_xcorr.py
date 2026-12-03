@@ -178,6 +178,37 @@ def map_to_xspec(mapinst,Pkvec=False):
         return k,Pk,nmodes,Pk_3D
     else:
         return k,Pk,nmodes
+    
+def map_to_xspec_arbitrary(mapinst, attr1, attr2, params, Pkvec=False, fluct=False, logscale=True):
+    """
+    cross-correlation between two arbitrary maps within a SimMap instance
+    the two maps HAVE to be on the same cosmological grid (freq values will probably be different)
+    basically the same as above just more intuitive to call
+    """
+    # get fourier bins, etc
+    _def_kspace_params(mapinst, params.cosmo.comoving_distance, logscale=logscale)
+
+    # get the two maps
+    map1 = mapinst.__getattribute__(attr1)
+    map2 = mapinst.__getattribute__(attr2)
+
+    # get fluctuation maps from each if that's the goal
+    if fluct == True:
+        map1 = map1 / np.nanmean(map1) - 1
+        map2 = map2 / np.nanmean(map2) - 1
+
+    # get cross-power spectrum
+    Pk_3D = mapinst.fftsq_to_Pk*np.real(np.fft.rfftn(map1)*np.conj(np.fft.rfftn(map2)))
+    Pk_nmodes = np.histogram(mapinst.kgrid[mapinst.kgrid>0],
+                             bins=mapinst.kbins,
+                             weights=Pk_3D[mapinst.kgrid>0])[0]
+    if hasattr(mapinst, 'Nmodes'):
+        nmodes = mapinst.Nmodes
+    else:
+        nmodes = np.histogram(mapinst.kgrid[mapinst.kgrid>0],bins=mapinst.kbins)[0]
+    Pk = Pk_nmodes/nmodes
+
+    return mapinst.k, Pk, nmodes
 
 def map_to_linespec(mapinst,Pkvec=False,attribute='map'):
     """
