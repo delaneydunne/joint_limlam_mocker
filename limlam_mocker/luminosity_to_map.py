@@ -588,6 +588,7 @@ def MHI_to_Tb(halos, map, attribute='Lcat'):
     """
     calculate the brightness temperature associated with each halo directly from its HI mass
     equation is from bull et al. 2015 (https://doi.org/10.1088/0004-637X/803/1/21)
+    outputs temperatures in MILLIKELVIN
     """
     prefac = 3.23e-4
     dO = (map.pix_size_x * map.pix_size_y * u.deg**2).to(u.sr).value

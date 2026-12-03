@@ -435,3 +435,46 @@ parser.add_argument(
     default='sim_cat.npz',
     help="(SimGenerator) File name for the final simulated catalog (.npz). Default sim_cat.npz" #*****
 )
+
+# COMPATIBILITY WITH LIMSTAT
+parser.add_argument(
+    "--Tsys_chord",
+    type=float,
+    default=20,
+    help="(llm_limstat) System temperature in K for mocking CHORD. Default 20 K"
+)
+
+parser.add_argument(
+    "--tobs_chord",
+    type=float,
+    default=100,
+    help="(llm_limstat) Observation time in hours for mocking CHORD. Default 100."
+)
+
+parser.add_argument(
+    "--add_chord_noise",
+    type=bool,
+    default=True,
+    help="(llm_limstat) Whether to add noise to the CHORD mocks. Default is True."
+)
+
+parser.add_argument(
+    "--do_pbcor",
+    type=bool,
+    default=True,
+    help="(llm_limstat) Whether to correct the dirty image by the primary beam. Default is True."
+)
+
+parser.add_argument(
+    "--pbcor_model",
+    type=str,
+    default='gaussian_primary_beam',
+    help="(llm_limstat) Model to use to generate the primary beam. Default is gaussian_primary_beam."
+)
+
+parser.add_argument(
+    "--aperture_efficiency",
+    type=float,
+    default=1.,
+    help="(llm_limstat) Aperture efficiency in generating the primary beam. Default is 1 (ie no correction)."
+)
