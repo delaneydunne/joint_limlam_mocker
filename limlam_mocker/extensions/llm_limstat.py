@@ -2,6 +2,9 @@ import numpy as np
 import astropy.units as u
 import astropy.constants as const
 from astropy.convolution import Gaussian2DKernel
+from multiprocessing import Pool
+from functools import partial
+from itertools import repeat
 # limstat imports
 from limstat.simulations import foregrounds
 from limstat.fast_interferometer import fast_interferometer
@@ -66,17 +69,43 @@ def gaussian_primary_beam(dish_diam, eta, params):
     return primary_beam
 
 
-def observe_with_chord(mapinst, params, in_place=False):
+def get_dirty_chan(i, objs):
+    instr, maparr, freqarr, add_chord_noise = objs
+    # worker function to be called from observe_with_chord
+    dirty_chan = instr.get_dirty_map(maparr[:,:,i], 
+                                     freqarr[i]*u.GHz,
+                                     add_chord_noise)
+    return dirty_chan
+
+
+def observe_with_chord(mapinst, params, in_place=False, parallelize=True,
+                    nthreads=10):
     """
     take a signal map that's been generated with limlam_mocker and generate
     a CHORD dirty with it, using LIMstat
-    parameters this requires:
-    params.Tsys_chord: CHORD system temperature in K
-    params.tobs_chord: CHORD observation time in hours
-    params.add_chord_noise: bool, whether to add chord noise
-    params.do_pbcor: whether to multiply in the primary beam
-    params.pbcor_model: function name to call to get the primary beam
-    params.aperture_efficiency: aperture efficiency for primary beam
+    -------
+    inputs:
+        mapinst: SimMap() object with the raw sky map in it
+        params: SimParameters() object with metainfo
+            parameters this requires:
+            params.Tsys_chord: CHORD system temperature in K
+            params.tobs_chord: CHORD observation time in hours
+            params.add_chord_noise: bool, whether to add chord noise
+            params.do_pbcor: whether to multiply in the primary beam
+            params.pbcor_model: function name to call to get the primary beam
+            params.aperture_efficiency: aperture efficiency for primary beam
+        in_place: if true, will change the .map attr to be the dirty cube, and move the 
+            input .map to .sky_map. if not, will generate a new SimMap instance with these
+            attributes
+        parallelize: if true, will parallelize over channels when making the dirty cube
+        nthreads: the number of threads used for the dirty cube parallization
+    -------
+    returns:
+        mapinst: SimMap() object with changed attributes:
+            sky_map: input (ground truth) sky
+            map: dirty cube
+            dirty_beam_norm: the peak value of the generated dirty beam at the mean 
+                input frequency
     """
 
     # chord antenna positions
@@ -94,14 +123,32 @@ def observe_with_chord(mapinst, params, in_place=False):
         bandwidth = (params.nu_i - params.nu_f)/params.nmaps*u.GHz    
     )
 
-    # generate the dirty cube array
-    dirty_cube = instrument.get_dirty_cube(mapinst.map, 
-                                           mapinst.nu_binedges[:-1]*u.GHz, 
-                                           noise=params.add_chord_noise)
+    if parallelize == True:
+        # get dirty cube with parallelization (using nthreads parallel threads)
+        print(f'Running in parallel using {nthreads} threads')
+        
+        with Pool(processes=nthreads) as pool:
+            dirty_chans = pool.starmap(get_dirty_chan,
+                                       zip(range(len(mapinst.nu_binedges[:-1])), 
+                                           repeat((instrument, mapinst.map, mapinst.nu_binedges[:-1], params.add_chord_noise))))
+        dirty_cube = np.stack(dirty_chans, axis=-1)
+
+    else:
+        # generate the dirty cube array linearly
+        dirty_cube = instrument.get_dirty_cube(mapinst.map, 
+                                            mapinst.nu_binedges[:-1]*u.GHz, 
+                                            noise=params.add_chord_noise)
 
     # divide out the dirty beam peak normalization
-    dirty_beam = instrument.get_psf(np.nanmean(mapinst.nu_binedges*u.GHz))
-    beam_norm = np.nanmax(dirty_beam)
+    print('generating dirty beam')
+    if parallelize:
+        freqarr = mapinst.nu_binedges[:-1]*u.GHz
+        with Pool(processes=nthreads) as pool:
+            psf_chans = pool.map(instrument.get_psf, iter(freqarr))
+    else:
+        psf_chans = [instrument.get_psf(nu) for nu in mapinst.nu_binedges[:-1]*u.GHz]
+    dirty_beam = np.stack(psf_chans, axis=-1)
+    beam_norm = np.nanmax(dirty_beam, axis=(0,1))
     dirty_cube = dirty_cube * beam_norm
 
     # correct for the primary beam
@@ -126,4 +173,4 @@ def observe_with_chord(mapinst, params, in_place=False):
         dirtymapinst.sky_map = mapinst.map
         dirtymapinst.dirty_beam_norm = beam_norm
         return dirtymapinst
-    
+        
