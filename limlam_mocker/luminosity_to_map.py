@@ -525,7 +525,6 @@ class SimMap():
             params.map_output_file: path to file to save to
         """
         if params.verbose: print('\n\tSaving Map Data Cube to\n\t\t', params.map_output_file)
-        print('saving catalog!!')
         try:
             hits = self.hit
         except AttributeError:
