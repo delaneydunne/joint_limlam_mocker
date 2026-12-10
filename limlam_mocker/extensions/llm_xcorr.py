@@ -202,11 +202,12 @@ def _def_kspace_params_2d(mapinst,redshift_to_chi,dk_scale=1,logscale=False,inpu
         if not logscale:
             # linear spacing, bin EDGES
             kbins_1d = [np.linspace(0, kmax_dklist[0]*dklist[0], kmax_dklist[0]+1),
-                     np.linspace(0, kmax_dklist[2]*dklist[2], kmax_dklist[2]+1)]
+                        np.linspace(0, kmax_dklist[2]*dklist[2], kmax_dklist[2]+1)]
         else:
             # logarithmic spacing, bin EDGES
-            kbins_1d = [np.logspace(-1.39, np.log10(kmax_dklist[0]*dklist[0]), kmax_dklist[0]+1),
-                     np.logspace(-1.39, np.log10(kmax_dklist[2]*dklist[2]), kmax_dklist[2]+1)]
+            # setting minimum kscale to the smallest spherical kvalue away from zero
+            kbins_1d = [np.logspace(np.log10(dklist[0]), np.log10(kmax_dklist[0]*dklist[0]), kmax_dklist[0]+1),
+                        np.logspace(np.log10(dklist[1]), np.log10(kmax_dklist[2]*dklist[2]), kmax_dklist[2]+1)]
 
     # number of fourier modes contributing to each bin
     Nmodes = np.histogram2d(kperp[kgrid>0],kpar[kgrid>0],bins=kbins_1d)[0].T
