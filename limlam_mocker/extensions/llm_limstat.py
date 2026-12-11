@@ -3,8 +3,8 @@ import astropy.units as u
 import astropy.constants as const
 from astropy.convolution import Gaussian2DKernel
 from multiprocessing import Pool
-from functools import partial
 from itertools import repeat
+from mpi4py import MPI
 # limstat imports
 from limstat.simulations import foregrounds
 from limstat.fast_interferometer import fast_interferometer
@@ -78,8 +78,8 @@ def get_dirty_chan(i, objs):
     return dirty_chan
 
 
-def observe_with_chord(mapinst, params, in_place=False, parallelize=True,
-                    nthreads=10):
+def observe_with_chord(mapinst, params, in_place=False, parallelize=True, 
+                       nthreads=10):
     """
     take a signal map that's been generated with limlam_mocker and generate
     a CHORD dirty with it, using LIMstat
@@ -173,4 +173,140 @@ def observe_with_chord(mapinst, params, in_place=False, parallelize=True,
         dirtymapinst.sky_map = mapinst.map
         dirtymapinst.dirty_beam_norm = beam_norm
         return dirtymapinst
+    
+def observe_with_chord_mpi(mapinst, params, in_place=False, parallelize=True):
+    """
+    Generate a CHORD dirty map from a LIMlam_mocker SimMap. Same as above,
+    but parallizes with MPI instead of with python multiprocessing
+
+    When parallelize=True, frequency channels are distributed across the
+    ranks in MPI.COMM_WORLD. Run the calling script with, for example:
+
+        mpirun -np 8 python test_run.py
+
+    All ranks must call this function with the same mapinst and params.
+    The completed map is assembled on rank 0 only; non-root ranks return
+    None. When parallelize=False, the calculation is performed serially
+    on the calling rank.
+
+    Parameters
+    ----------
+    mapinst : SimMap
+        Input sky map.
+    params : SimParameters
+        Must contain the CHORD and primary-beam parameters used below.
+    in_place : bool
+        If True, replace mapinst.map with the dirty cube on rank 0.
+    parallelize : bool
+        Distribute frequency channels across MPI ranks.
+
+    Returns
+    -------
+    On rank 0, the modified map object (unless in_place=True, in which case
+    None). On non-root ranks, None.
+    """
+    comm = MPI.COMM_WORLD
+    rank = comm.Get_rank()
+    size = comm.Get_size()
+
+    # Each rank constructs its own instrument object. This avoids having to
+    # pickle or communicate the instrument between MPI processes.
+    chord_ants = get_CHORD_antennas()
+    instrument = fast_interferometer(
+        ant_locs=chord_ants,
+        theta_x=params.fov_x*u.deg,
+        theta_y=params.fov_y*u.deg,
+        x_npix=params.npix_x,
+        y_npix=params.npix_y,
+        T_sys=params.Tsys_chord*u.K,
+        t_obs=params.tobs_chord*u.h,
+        bandwidth=(params.nu_i - params.nu_f)/params.nmaps*u.GHz
+    )
+
+    freqarr = mapinst.nu_binedges[:-1] * u.GHz
+    nchan = len(freqarr)
+
+    if parallelize:
+        print(f'MPI rank {rank}/{size}: processing frequency channels')
+        # Round-robin assignment balances the channel count across ranks.
+        local_indices = np.arange(rank, nchan, size)
+    else:
+        # Serial execution on each caller; intended for a single MPI rank.
+        local_indices = np.arange(nchan)
+
+    # Calculate dirty-map and PSF channels on the same rank. The instrument
+    # is local to this process, so no multiprocessing/pickling is needed.
+    local_dirty = []
+    local_psf = []
+    for i in local_indices:
+        local_dirty.append((
+            int(i),
+            instrument.get_dirty_map(
+                mapinst.map[:, :, i],
+                freqarr[i],
+                params.add_chord_noise
+            )
+        ))
+        local_psf.append((
+            int(i),
+            instrument.get_psf(freqarr[i])
+        ))
+
+    if parallelize:
+        gathered_dirty = comm.gather(local_dirty, root=0)
+        gathered_psf = comm.gather(local_psf, root=0)
+        if rank != 0:
+            return None
+        dirty_by_channel = [item for rank_items in gathered_dirty
+                            for item in rank_items]
+        psf_by_channel = [item for rank_items in gathered_psf
+                          for item in rank_items]
+    else:
+        dirty_by_channel = local_dirty
+        psf_by_channel = local_psf
+
+    # Only rank 0 reaches this point in MPI mode.
+    dirty_by_channel.sort(key=lambda item: item[0])
+    psf_by_channel.sort(key=lambda item: item[0])
+
+    if len(dirty_by_channel) != nchan or len(psf_by_channel) != nchan:
+        raise RuntimeError(
+            'MPI channel gathering was incomplete: '
+            f'got {len(dirty_by_channel)} dirty channels and '
+            f'{len(psf_by_channel)} PSF channels; expected {nchan}.'
+        )
+
+    dirty_cube = np.stack([arr for _, arr in dirty_by_channel], axis=-1)
+    dirty_beam = np.stack([arr for _, arr in psf_by_channel], axis=-1)
+
+    # Preserve the original dirty-beam peak normalization.
+    print('generating dirty beam')
+    beam_norm = np.nanmax(dirty_beam, axis=(0, 1))
+    dirty_cube = dirty_cube * beam_norm
+
+    # Preserve the original primary-beam correction.
+    if params.do_pbcor:
+        print(f'multiplying in primary beam using {params.pbcor_model} model')
+        if params.pbcor_model == 'gaussian_primary_beam':
+            pbcor_model = gaussian_primary_beam
+        else:
+            raise ValueError(
+                f"Unknown primary beam model: {params.pbcor_model}"
+            )
+        pbarr = pbcor_model(6*u.m, params.aperture_efficiency, params)
+        dirty_cube *= pbarr
+
+    # Store arrays within a map object as appropriate. In MPI mode this
+    # section is executed only on rank 0.
+    if in_place:
+        mapinst.sky_map = mapinst.map
+        mapinst.map = dirty_cube
+        mapinst.dirty_beam_norm = beam_norm
+        return None
+
+    dirtymapinst = mapinst.copy()
+    dirtymapinst.map = dirty_cube
+    dirtymapinst.sky_map = mapinst.map
+    dirtymapinst.dirty_beam_norm = beam_norm
+    return dirtymapinst
         
